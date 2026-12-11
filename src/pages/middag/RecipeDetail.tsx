@@ -8,6 +8,11 @@ import { dayLabel } from '../../lib/dayLabel';
 import { lastCookedLabel } from '../../lib/middagVelger';
 import { getMissingDataTags } from '../../lib/missingData';
 import MissingDataTags from './MissingDataTags';
+import { groupRecipe } from '../../lib/recipeSections';
+
+// Seksjonsoverskrift (f.eks. «Ostesaus») under «Ingredienser» og «Fremgangsmåte».
+// Vises bare for oppskrifter med seksjoner — hoveddelen har ingen overskrift.
+const groupTitleStyle: React.CSSProperties = { fontSize: 13.5, fontWeight: 600, color: 'var(--ink)', marginBottom: 2 };
 
 /** Velg dag (fra i dag og fremover) å planlegge oppskriften på. */
 function PlanChooser({ recipe, onDone }: { recipe: Recipe; onDone: () => void }) {
@@ -66,6 +71,8 @@ export default function RecipeDetail({ recipe, lastCooked, cookCount, onEdit }: 
 }) {
   const [planning, setPlanning] = useState(false);
   const today = todayKey();
+  const groups = groupRecipe(recipe);
+  const withInstructions = groups.filter(g => g.instructions && g.instructions.trim() !== '');
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -96,31 +103,41 @@ export default function RecipeDetail({ recipe, lastCooked, cookCount, onEdit }: 
         {recipe.ingredients.length === 0 && (
           <div style={{ fontSize: 13, color: 'var(--ink-4)' }}>Ingen ingredienser lagt inn</div>
         )}
-        <ul style={{ margin: 0, padding: 0, listStyle: 'none', display: 'flex', flexDirection: 'column' }}>
-          {recipe.ingredients.map((ing, i) => {
-            const amount = formatIngredientAmount(ing);
-            return (
-              <li key={i} style={{
-                display: 'flex', justifyContent: 'space-between', gap: 12, padding: '6px 0',
-                borderBottom: '1px solid var(--line)', fontSize: 13.5, color: 'var(--ink)',
-              }}>
-                <span>
-                  {ing.name}
-                  {ing.onGroceryList === false && (
-                    <span style={{ fontSize: 11, color: 'var(--ink-4)' }}> · basisvare, ikke på handleliste</span>
-                  )}
-                </span>
-                {amount && <span style={{ fontVariantNumeric: 'tabular-nums', color: 'var(--ink-3)', flexShrink: 0 }}>{amount}</span>}
-              </li>
-            );
-          })}
-        </ul>
+        {groups.filter(g => g.ingredients.length > 0).map((g, gi) => (
+          <div key={g.id ?? 'main'}>
+            {g.title && <div style={{ ...groupTitleStyle, marginTop: gi === 0 ? 0 : 14 }}>{g.title}</div>}
+            <ul style={{ margin: 0, padding: 0, listStyle: 'none', display: 'flex', flexDirection: 'column' }}>
+              {g.ingredients.map((ing, i) => {
+                const amount = formatIngredientAmount(ing);
+                return (
+                  <li key={i} style={{
+                    display: 'flex', justifyContent: 'space-between', gap: 12, padding: '6px 0',
+                    borderBottom: '1px solid var(--line)', fontSize: 13.5, color: 'var(--ink)',
+                  }}>
+                    <span>
+                      {ing.name}
+                      {ing.onGroceryList === false && (
+                        <span style={{ fontSize: 11, color: 'var(--ink-4)' }}> · basisvare, ikke på handleliste</span>
+                      )}
+                    </span>
+                    {amount && <span style={{ fontVariantNumeric: 'tabular-nums', color: 'var(--ink-3)', flexShrink: 0 }}>{amount}</span>}
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        ))}
       </div>
 
-      {recipe.instructions && (
+      {withInstructions.length > 0 && (
         <div>
           <div className="card-eyebrow" style={{ marginBottom: 6 }}>Fremgangsmåte</div>
-          <div style={{ fontSize: 13.5, lineHeight: 1.6, color: 'var(--ink-2)', whiteSpace: 'pre-wrap' }}>{recipe.instructions}</div>
+          {withInstructions.map((g, gi) => (
+            <div key={g.id ?? 'main'} style={{ marginTop: gi === 0 ? 0 : 14 }}>
+              {g.title && <div style={groupTitleStyle}>{g.title}</div>}
+              <div style={{ fontSize: 13.5, lineHeight: 1.6, color: 'var(--ink-2)', whiteSpace: 'pre-wrap' }}>{g.instructions}</div>
+            </div>
+          ))}
         </div>
       )}
     </div>

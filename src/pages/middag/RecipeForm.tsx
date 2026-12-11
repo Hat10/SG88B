@@ -1,7 +1,9 @@
 import { useState, useEffect, useRef, type KeyboardEvent } from 'react';
-import { useMatplan, type Recipe, type Ingredient } from '../../contexts/MatplanContext';
+import { useMatplan, type Recipe, type Ingredient, type RecipeSection } from '../../contexts/MatplanContext';
+import { useConfirm } from '../../contexts/ConfirmContext';
 import { tagSuggestions, applyTagSuggestion } from '../../lib/middagVelger';
 import { formatIngredientAmount } from '../../lib/dagensMiddag';
+import { fromFormRows, newSectionId, toFormRows, type FormRow } from '../../lib/recipeSections';
 import SortableList from '../../SortableList';
 import UnitSelect from './UnitSelect';
 
@@ -11,6 +13,11 @@ import UnitSelect from './UnitSelect';
 // Ingredienser lagres som en JSON-array (recipes.ingredients) — rekkefølgen i
 // arrayen ER rekkefølgen, så omsortering er bare å endre rekkefølgen i
 // draften; den lagres med «Lagre endring» som alt annet i skjemaet.
+//
+// Seksjoner (lib/recipeSections.ts): seksjonsoverskriftene er egne linjer i
+// den samme sorterbare listen som ingrediensene. En ingrediens hører til
+// nærmeste overskrift over seg; linjer før første overskrift er hoveddelen
+// (uten overskrift). Uten overskrifter er skjemaet nøyaktig som før.
 //
 // _key er en stabil, rent lokal id per linje (strippes før lagring). Den
 // trengs av dra-og-slipp, og som React-key så IngredientRow sin lokale
@@ -128,24 +135,81 @@ function IngredientSummary({ ing }: { ing: Ingredient }) {
   );
 }
 
+// Seksjonsoverskrift: litt luft over (ikke for første linje) og kraftigere
+// skrift, men ingen ramme rundt seksjonen — skal se ryddig ut, ikke tungt.
+const sectionTitleStyle: React.CSSProperties = { fontSize: 14, fontWeight: 600, color: 'var(--ink)' };
+
+function SectionHeaderRow({ section, first, onChange, onRemove, onEnter, autoFocus, onAutoFocused }: {
+  section: RecipeSection; first: boolean;
+  onChange: (title: string) => void; onRemove: () => void; onEnter: () => void;
+  autoFocus?: boolean; onAutoFocused?: () => void;
+}) {
+  const ref = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!autoFocus) return;
+    ref.current?.focus();
+    onAutoFocused?.();
+  }, [autoFocus]); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <div style={{ display: 'flex', gap: 6, marginTop: first ? 0 : 10, marginBottom: 6 }}>
+      <input ref={ref} className="input" placeholder="Seksjon, f.eks. Ostesaus" value={section.title}
+        aria-label="Navn på seksjon"
+        onChange={e => onChange(e.target.value)}
+        onKeyDown={e => {
+          if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
+          e.preventDefault();
+          onEnter();
+        }}
+        enterKeyHint="next"
+        style={{ flex: 1, minWidth: 0, ...sectionTitleStyle }} />
+      <button onClick={onRemove} aria-label="Fjern seksjon" title="Fjern seksjon (ingrediensene blir liggende)" style={{
+        background: 'transparent', border: '1px solid var(--line)', borderRadius: 6,
+        cursor: 'pointer', fontSize: 15, color: 'var(--ink-4)', flexShrink: 0,
+        minWidth: 36, minHeight: 36, display: 'grid', placeItems: 'center',
+      }}>×</button>
+    </div>
+  );
+}
+
+function SectionSummary({ section, first }: { section: RecipeSection; first: boolean }) {
+  return (
+    <div style={{
+      display: 'flex', alignItems: 'center', minHeight: 36, padding: '0 4px',
+      marginTop: first ? 0 : 10, marginBottom: 6, ...sectionTitleStyle,
+      color: section.title.trim() ? 'var(--ink)' : 'var(--ink-4)',
+    }}>
+      {section.title.trim() || '(seksjon uten navn)'}
+    </div>
+  );
+}
+
+type DraftRow = FormRow<DraftIngredient>;
+
+const rowKey = (row: DraftRow) => row.kind === 'ingredient' ? row.ing._key : `sec-${row.section.id}`;
+const ingredientRow = (ing: DraftIngredient): DraftRow => ({ kind: 'ingredient', ing });
+
 interface Draft {
   name: string;
-  ingredients: DraftIngredient[];
+  rows: DraftRow[];
   cookTimeMinutes: string;
+  /** Hoveddelens fremgangsmåte (hele, når det ikke finnes seksjoner). */
   instructions: string;
   tags: string;
 }
 
-const draftFromRecipe = (r: Recipe): Draft => ({
-  name: r.name,
-  ingredients: r.ingredients.length ? r.ingredients.map(withKey) : [emptyIngredient()],
-  cookTimeMinutes: r.cookTimeMinutes == null ? '' : String(r.cookTimeMinutes),
-  instructions: r.instructions ?? '',
-  tags: r.tags.join(', '),
-});
+const draftFromRecipe = (r: Recipe): Draft => {
+  const rows = toFormRows(r.ingredients.map(withKey), r.sections);
+  return {
+    name: r.name,
+    rows: rows.length ? rows : [ingredientRow(emptyIngredient())],
+    cookTimeMinutes: r.cookTimeMinutes == null ? '' : String(r.cookTimeMinutes),
+    instructions: r.instructions ?? '',
+    tags: r.tags.join(', '),
+  };
+};
 
 const emptyDraft = (): Draft => ({
-  name: '', ingredients: [emptyIngredient()], cookTimeMinutes: '', instructions: '', tags: '',
+  name: '', rows: [ingredientRow(emptyIngredient())], cookTimeMinutes: '', instructions: '', tags: '',
 });
 
 export default function RecipeForm({ recipe, allTags, onSaved, onCancel, onDelete }: {
@@ -158,12 +222,14 @@ export default function RecipeForm({ recipe, allTags, onSaved, onCancel, onDelet
   onDelete?: () => void;
 }) {
   const { stapleItems, addRecipe, updateRecipe } = useMatplan();
+  const { confirm } = useConfirm();
   const [draft, setDraft] = useState<Draft>(() => recipe ? draftFromRecipe(recipe) : emptyDraft());
   const [saving, setSaving] = useState(false);
   const [tagsFocused, setTagsFocused] = useState(false);
   // «Endre rekkefølge»: ▲▼ per linje som alternativ til å dra i grepet.
   const [reordering, setReordering] = useState(false);
-  // _key til en nylig lagt til linje som skal få fokus når den monteres.
+  // Nøkkel (rowKey) til en linje som skal få fokus — en nylig lagt til linje
+  // når den monteres, eller en eksisterende (Enter i en seksjonsoverskrift).
   const [focusKey, setFocusKey] = useState<string | null>(null);
 
   // Bytter man oppskrift mens skjemaet er åpent, start på nytt fra den.
@@ -174,26 +240,74 @@ export default function RecipeForm({ recipe, allTags, onSaved, onCancel, onDelet
 
   const stapleNames = new Set(stapleItems.map(s => s.name.trim().toLowerCase()));
   const suggestions = tagsFocused ? tagSuggestions(draft.tags, allTags) : [];
+  const sections = draft.rows.flatMap(r => r.kind === 'section' ? [r.section] : []);
+  const firstSectionIndex = draft.rows.findIndex(r => r.kind === 'section');
+  // Hoveddelen (uten overskrift) får eget fremgangsmåte-felt bare når den har
+  // noe i seg — i en oppskrift som er delt helt opp i seksjoner (lasagne) ville
+  // et ekstra, navnløst felt bare forvirre.
+  const mainRows = firstSectionIndex < 0 ? draft.rows : draft.rows.slice(0, firstSectionIndex);
+  const showMainInstructions = sections.length === 0 || draft.instructions.trim() !== ''
+    || mainRows.some(r => r.kind === 'ingredient' && r.ing.name.trim() !== '');
 
   const patchIngredient = (i: number, patch: Partial<Ingredient>) => {
-    setDraft(d => ({ ...d, ingredients: d.ingredients.map((ing, idx) => idx === i ? { ...ing, ...patch } : ing) }));
+    setDraft(d => ({ ...d, rows: d.rows.map((r, idx) => idx === i && r.kind === 'ingredient' ? { ...r, ing: { ...r.ing, ...patch } } : r) }));
   };
-  const removeIngredient = (i: number) => {
-    setDraft(d => ({ ...d, ingredients: d.ingredients.filter((_, idx) => idx !== i) }));
+  const patchSection = (id: string, patch: Partial<RecipeSection>) => {
+    setDraft(d => ({ ...d, rows: d.rows.map(r => r.kind === 'section' && r.section.id === id ? { ...r, section: { ...r.section, ...patch } } : r) }));
   };
-  // Ny ingrediens havner alltid nederst, og får fokus.
+  const removeRow = (i: number) => {
+    setDraft(d => ({ ...d, rows: d.rows.filter((_, idx) => idx !== i) }));
+  };
+  // Ny ingrediens havner alltid nederst (dvs. i siste seksjon), og får fokus.
   const addIngredient = () => {
     const next = emptyIngredient();
     setFocusKey(next._key);
-    setDraft(d => ({ ...d, ingredients: [...d.ingredients, next] }));
+    setDraft(d => ({ ...d, rows: [...d.rows, ingredientRow(next)] }));
+  };
+  // Ny seksjon nederst, med en tom ingredienslinje under seg. Unntak: første
+  // seksjon i en oppskrift der ingenting er skrevet ennå legges øverst, så
+  // den tomme startlinjen blir seksjonens første ingrediens i stedet for å
+  // bli liggende som en navnløs hoveddel over den.
+  const addSection = () => {
+    const section: RecipeSection = { id: newSectionId(), title: '', instructions: null };
+    const header: DraftRow = { kind: 'section', section };
+    setFocusKey(rowKey(header));
+    setDraft(d => {
+      const untouched = !d.rows.some(r => r.kind === 'section' || r.ing.name.trim() !== '');
+      if (untouched && d.rows.length > 0) return { ...d, rows: [header, ...d.rows] };
+      return { ...d, rows: [...d.rows, header, ingredientRow(emptyIngredient())] };
+    });
+  };
+  // Enter i en overskrift: videre til første ingrediens under den, eller lag en.
+  const enterFromSection = (i: number) => {
+    const next = draft.rows[i + 1];
+    if (next?.kind === 'ingredient') { setFocusKey(rowKey(next)); return; }
+    const ing = emptyIngredient();
+    setFocusKey(ing._key);
+    setDraft(d => ({ ...d, rows: [...d.rows.slice(0, i + 1), ingredientRow(ing), ...d.rows.slice(i + 1)] }));
+  };
+  // Fjerner bare overskriften — ingrediensene under blir liggende og havner i
+  // seksjonen over (eller hoveddelen). Fremgangsmåten for seksjonen har ingen
+  // naturlig plass å flytte til, så den slettes, etter bekreftelse hvis det
+  // står noe der.
+  const removeSection = async (i: number) => {
+    const row = draft.rows[i];
+    if (row?.kind !== 'section') return;
+    if (row.section.instructions?.trim() && !await confirm({
+      title: 'Fjerne seksjon?',
+      message: `Fremgangsmåten for «${row.section.title.trim() || 'seksjonen'}» slettes. Ingrediensene blir liggende.`,
+      confirmLabel: 'Fjern',
+    })) return;
+    setDraft(d => ({ ...d, rows: d.rows.filter(r => !(r.kind === 'section' && r.section.id === row.section.id)) }));
   };
 
   const submit = async () => {
     if (!draft.name.trim() || saving) return;
     setSaving(true);
+    const built = fromFormRows(draft.rows);
     const payload = {
       name: draft.name.trim(),
-      ingredients: draft.ingredients.filter(i => i.name.trim()).map(i => {
+      ingredients: built.ingredients.filter(i => i.name.trim()).map(i => {
         const name = i.name.trim();
         // Besluttes og lagres for godt her — ikke basisvare ⇒ alltid med
         // (uansett hva som måtte stå i draften); basisvare ⇒ kun med hvis
@@ -211,11 +325,18 @@ export default function RecipeForm({ recipe, allTags, onSaved, onCancel, onDelet
       // men en eksisterende oppskrift (f.eks. en fremtidig spoonacular-importert
       // en) skal ikke få kilden sin stille overskrevet til «egen» bare fordi den
       // redigeres. Nye, manuelt opprettede oppskrifter er alltid «egen».
-      if (recipe) await updateRecipe(recipe.id, payload);
-      else await addRecipe({ ...payload, source: 'egen' });
-      onSaved();
+      // sections sendes bare når den brukes eller skal tømmes — se updateRecipe.
+      const ok = recipe
+        ? await updateRecipe(recipe.id, {
+            ...payload,
+            ...(built.sections.length || recipe.sections.length ? { sections: built.sections } : {}),
+          })
+        : await addRecipe({ ...payload, sections: built.sections, source: 'egen' });
+      if (ok) onSaved();
     } finally { setSaving(false); }
   };
+
+  const lastIndex = draft.rows.length - 1;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -228,30 +349,46 @@ export default function RecipeForm({ recipe, allTags, onSaved, onCancel, onDelet
       <div>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 4 }}>
           <div className="card-eyebrow">Ingredienser</div>
-          {(draft.ingredients.length > 1 || reordering) && (
+          {(draft.rows.length > 1 || reordering) && (
             <button type="button" onClick={() => setReordering(r => !r)} className="btn ghost sm" aria-pressed={reordering}>
               {reordering ? '✓ Ferdig' : '↕ Endre rekkefølge'}
             </button>
           )}
         </div>
         <SortableList
-          items={draft.ingredients}
-          getId={ing => ing._key}
-          getLabel={ing => ing.name}
-          noun="ingrediens"
+          items={draft.rows}
+          getId={rowKey}
+          getLabel={row => row.kind === 'ingredient' ? row.ing.name : `seksjon ${row.section.title.trim()}`.trim()}
+          noun="linje"
           stepMode={reordering}
-          onReorder={ingredients => setDraft(d => ({ ...d, ingredients }))}
-          renderItem={(ing, i) => reordering
-            ? <IngredientSummary ing={ing} />
-            : <IngredientRow ing={ing} stapleNames={stapleNames}
-                onChange={patch => patchIngredient(i, patch)}
-                onRemove={() => removeIngredient(i)}
-                onEnter={i === draft.ingredients.length - 1 ? addIngredient : undefined}
-                autoFocus={ing._key === focusKey}
-                onAutoFocused={() => setFocusKey(null)} />}
+          onReorder={rows => setDraft(d => ({ ...d, rows }))}
+          renderItem={(row, i) => {
+            if (row.kind === 'section') {
+              return reordering
+                ? <SectionSummary section={row.section} first={i === 0} />
+                : <SectionHeaderRow section={row.section} first={i === 0}
+                    onChange={title => patchSection(row.section.id, { title })}
+                    onRemove={() => void removeSection(i)}
+                    onEnter={() => enterFromSection(i)}
+                    autoFocus={rowKey(row) === focusKey}
+                    onAutoFocused={() => setFocusKey(null)} />;
+            }
+            return reordering
+              ? <IngredientSummary ing={row.ing} />
+              : <IngredientRow ing={row.ing} stapleNames={stapleNames}
+                  onChange={patch => patchIngredient(i, patch)}
+                  onRemove={() => removeRow(i)}
+                  onEnter={i === lastIndex ? addIngredient : undefined}
+                  autoFocus={row.ing._key === focusKey}
+                  onAutoFocused={() => setFocusKey(null)} />;
+          }}
         />
         {!reordering && (
-          <button onClick={addIngredient} className="btn ghost sm" style={{ marginTop: 2 }}>+ Legg til ingrediens</button>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 2 }}>
+            <button onClick={addIngredient} className="btn ghost sm">+ Legg til ingrediens</button>
+            <button onClick={addSection} className="btn ghost sm"
+              title="Del oppskriften i deler, f.eks. «Ostesaus» og «Bolognese»">+ Seksjon</button>
+          </div>
         )}
       </div>
 
@@ -285,9 +422,28 @@ export default function RecipeForm({ recipe, allTags, onSaved, onCancel, onDelet
 
       <div>
         <div className="card-eyebrow" style={{ marginBottom: 4 }}>Fremgangsmåte <span style={{ opacity: 0.5 }}>(valgfri)</span></div>
-        <textarea className="input" placeholder="Steg for steg…" value={draft.instructions}
-          onChange={e => setDraft(d => ({ ...d, instructions: e.target.value }))} rows={5}
-          style={{ width: '100%', resize: 'vertical' }} />
+        {showMainInstructions && (
+          <>
+            {sections.length > 0 && (
+              <div style={{ fontSize: 12, color: 'var(--ink-4)', marginBottom: 4 }}>Uten seksjon</div>
+            )}
+            <textarea className="input" placeholder="Steg for steg…" value={draft.instructions}
+              onChange={e => setDraft(d => ({ ...d, instructions: e.target.value }))}
+              rows={sections.length > 0 ? 3 : 5}
+              style={{ width: '100%', resize: 'vertical' }} />
+          </>
+        )}
+        {sections.map((s, n) => (
+          <div key={s.id} style={{ marginTop: n === 0 && !showMainInstructions ? 0 : 10 }}>
+            <div style={{ ...sectionTitleStyle, fontSize: 13, marginBottom: 4, color: s.title.trim() ? 'var(--ink)' : 'var(--ink-4)' }}>
+              {s.title.trim() || `Seksjon ${n + 1}`}
+            </div>
+            <textarea className="input" placeholder="Steg for steg…" value={s.instructions ?? ''}
+              aria-label={`Fremgangsmåte for ${s.title.trim() || `seksjon ${n + 1}`}`}
+              onChange={e => patchSection(s.id, { instructions: e.target.value })} rows={3}
+              style={{ width: '100%', resize: 'vertical' }} />
+          </div>
+        ))}
       </div>
 
       <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>

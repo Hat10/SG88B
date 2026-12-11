@@ -48,4 +48,11 @@ describe('getMissingDataTags', () => {
     expect(getMissingDataTags({ ...full, ingredients: [] }, ['instructions'])).toEqual([]);
     expect(getMissingDataTags(null, ['ingredients'])).toEqual([]);
   });
+
+  it('seksjoner: fremgangsmåte i en seksjon teller som oppskrift', () => {
+    const sec = { id: 's1', title: 'Ostesaus', instructions: 'Smelt smøret.' };
+    expect(getMissingDataTags({ ...full, instructions: null, sections: [sec] })).toEqual([]);
+    expect(getMissingDataTags({ ...full, instructions: null, sections: [{ ...sec, instructions: '  ' }] })).toEqual(['instructions']);
+    expect(getMissingDataTags({ ...full, instructions: null, sections: [{ ...sec, instructions: null }] })).toEqual(['instructions']);
+  });
 });

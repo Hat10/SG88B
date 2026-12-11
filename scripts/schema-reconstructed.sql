@@ -663,9 +663,10 @@ create index flipping_costs_category_idx on public.flipping_costs (category);
 create table public.recipes (
   id                 uuid primary key default gen_random_uuid(),
   name               text not null,
-  ingredients        jsonb not null default '[]',  -- [{name, amount, unit, onGroceryList, amountRange}, ...] — onGroceryList besluttet/lagret ved opprettelse/redigering (se scripts/pantry-ingredients-drop-migration.sql); amountRange er et tekstlig intervall ("0.5-1"), nøyaktig én av amount/amountRange satt, se scripts/grocery-amount-range-migration.sql
+  ingredients        jsonb not null default '[]',  -- [{name, amount, unit, onGroceryList, amountRange, sectionId}, ...] — onGroceryList besluttet/lagret ved opprettelse/redigering (se scripts/pantry-ingredients-drop-migration.sql); amountRange er et tekstlig intervall ("0.5-1"), nøyaktig én av amount/amountRange satt, se scripts/grocery-amount-range-migration.sql
+  sections           jsonb not null default '[]',  -- [{id, title, instructions}, ...] i visningsrekkefølge; ingredienser peker hit via sectionId, uten sectionId ⇒ hoveddelen (+ instructions under). Se scripts/2026-12-12_recipe_sections.sql
   cook_time_minutes  int,
-  instructions       text,
+  instructions       text,  -- hoveddelens fremgangsmåte (hele, når sections er tom)
   tags               text[] not null default '{}',
   source             text not null default 'egen' check (source in ('egen', 'spoonacular')),
   created_at         timestamptz default now(),
