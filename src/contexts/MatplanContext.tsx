@@ -6,6 +6,7 @@ import { useSnackbar } from './SnackbarContext';
 import type { GroceryUndoSnapshot } from '../lib/groceryUndo';
 import { anyTaken, datesInHandleuke, mealDates } from '../lib/middagLeggTil';
 import { buildBatchWrites, newBatchId, planUndo, restorePatch, type BasisPlan } from '../lib/basisvarer';
+import { fetchAllRows } from '../lib/fetchAllRows';
 
 // PostgREST svarer slik når en kolonne i payloaden ikke finnes (PGRST204,
 // «Could not find the 'basis_batch_id' column …»), eller Postgres selv
@@ -342,7 +343,10 @@ export function MatplanProvider({ children }: { children: React.ReactNode }) {
       // flytter raden fysisk i tabellen — uten en stabil tiebreaker kunne to
       // etterfølgende henting derfor returnere de tvillingene i ulik rekkefølge,
       // og raden "hoppet" i lista midt i hold-animasjonen i HandlelisteCard.tsx.
-      supabase.from('grocery_items').select('*').order('created_at').order('id'),
+      // Hentes i sider — tabellen har over 1000 rader (Supabase sin grense
+      // per spørring), se lib/fetchAllRows.ts.
+      fetchAllRows<Record<string, unknown>>((from, to) =>
+        supabase.from('grocery_items').select('*').order('created_at').order('id').range(from, to)),
       supabase.from('grocery_category_overrides').select('*'),
     ]);
     if (rec) setRecipes(rec.map(recipeFromRow));
