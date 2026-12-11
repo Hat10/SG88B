@@ -6,6 +6,7 @@ import { useGrowOnlyHeight } from './popupPaging';
 import { addDaysLocal, consecutiveDays, formatIngredientAmount, mealRangeLabel } from '../../lib/dagensMiddag';
 import { dateLabel } from '../../lib/dayLabel';
 import { useSwipePager } from '../../lib/useSwipePager';
+import { groupRecipe } from '../../lib/recipeSections';
 
 interface Props {
   mealPlan: MealPlanEntry[];
@@ -25,6 +26,8 @@ interface Props {
 
 const MUTED = 'rgba(207,224,239,0.4)';
 const sectionLabel: React.CSSProperties = { fontFamily: 'var(--font-mono)', fontSize: 11, color: MUTED, textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 8 };
+// Seksjonsoverskrift i oppskrifter med seksjoner (f.eks. «Ostesaus») — se lib/recipeSections.ts.
+const groupTitle: React.CSSProperties = { fontSize: 15, fontWeight: 500, color: '#E8EFF7', marginBottom: 6 };
 
 // Dagens middag: full oppskrift. Sveip (eller ‹ ›) blar i dag … i dag + 13, i takt med
 // MiddagCard; dagen står i etiketten, som på kortet (ingen prikker). Dag uten middag: «Ingen middag planlagt» + «Legg til middag».
@@ -39,6 +42,8 @@ export function MiddagPopup({ mealPlan, recipes, today, initialOffset, onNavigat
   const range = mealRangeLabel(date, days, offset === 0);
   const label = offset === 0 ? 'Dagens middag' : `Middag · ${offset === 1 ? 'i morgen' : dateLabel(date)}`;
   const modalRef = useGrowOnlyHeight<HTMLDivElement>();
+  const groups = recipe ? groupRecipe(recipe) : [];
+  const withInstructions = groups.filter(g => g.instructions && g.instructions.trim() !== '');
 
   return (
     <div
@@ -98,32 +103,42 @@ export function MiddagPopup({ mealPlan, recipes, today, initialOffset, onNavigat
                       Mengder for {days} dager ({range})
                     </div>
                   )}
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                    {recipe.ingredients.map((ing, i) => {
-                      const qty = formatIngredientAmount(ing, days);
-                      return (
-                        <div key={i} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, ...(isMobile ? { flexWrap: 'wrap' } : {}), fontSize: 15, color: '#E8EFF7', paddingBottom: 6, borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
-                          <span>{ing.name}</span>
-                          {qty && (
-                            <span style={{ fontFamily: 'var(--font-mono)', fontSize: 13, color: 'rgba(207,224,239,0.5)', flexShrink: 0 }}>
-                              {qty}
-                            </span>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
+                  {groups.filter(g => g.ingredients.length > 0).map((g, gi) => (
+                    <div key={g.id ?? 'main'} style={{ marginTop: gi === 0 ? 0 : 16 }}>
+                      {g.title && <div style={groupTitle}>{g.title}</div>}
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        {g.ingredients.map((ing, i) => {
+                          const qty = formatIngredientAmount(ing, days);
+                          return (
+                            <div key={i} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, ...(isMobile ? { flexWrap: 'wrap' } : {}), fontSize: 15, color: '#E8EFF7', paddingBottom: 6, borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
+                              <span>{ing.name}</span>
+                              {qty && (
+                                <span style={{ fontFamily: 'var(--font-mono)', fontSize: 13, color: 'rgba(207,224,239,0.5)', flexShrink: 0 }}>
+                                  {qty}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
                 </div>
               )}
 
-              {recipe.instructions && (
+              {withInstructions.length > 0 && (
                 <div>
                   <div style={sectionLabel}>Fremgangsmåte</div>
-                  <div style={{ fontSize: 15, lineHeight: 1.6, color: 'rgba(207,224,239,0.85)', whiteSpace: 'pre-wrap' }}>{recipe.instructions}</div>
+                  {withInstructions.map((g, gi) => (
+                    <div key={g.id ?? 'main'} style={{ marginTop: gi === 0 ? 0 : 16 }}>
+                      {g.title && <div style={groupTitle}>{g.title}</div>}
+                      <div style={{ fontSize: 15, lineHeight: 1.6, color: 'rgba(207,224,239,0.85)', whiteSpace: 'pre-wrap' }}>{g.instructions}</div>
+                    </div>
+                  ))}
                 </div>
               )}
 
-              {recipe.ingredients.length === 0 && !recipe.instructions && (
+              {recipe.ingredients.length === 0 && withInstructions.length === 0 && (
                 <div style={{ fontFamily: 'var(--font-mono)', fontSize: 13, color: MUTED }}>Ingen detaljer lagt til for denne oppskriften ennå.</div>
               )}
             </>

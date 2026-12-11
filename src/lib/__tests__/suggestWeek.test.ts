@@ -8,7 +8,7 @@ import {
 } from '../suggestWeek';
 
 const recipe = (id: string, ingredients = [{ name: 'ris', amount: 1, unit: 'dl' }], tags: string[] = []): Recipe => ({
-  id, name: `Oppskrift ${id}`, ingredients, cookTimeMinutes: null, instructions: null, tags, source: 'egen',
+  id, name: `Oppskrift ${id}`, ingredients, sections: [], cookTimeMinutes: null, instructions: null, tags, source: 'egen',
 });
 const oneDay = (id: string, tag = '1 dag') => recipe(id, undefined, [tag]);
 const recipes = (n: number) => Array.from({ length: n }, (_, i) => recipe(`r${i + 1}`));

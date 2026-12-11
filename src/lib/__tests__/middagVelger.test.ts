@@ -6,7 +6,7 @@ import {
 } from '../middagVelger';
 
 const r = (id: string, name: string, ingredients: string[] = [], tags: string[] = []): Recipe => ({
-  id, name, tags, cookTimeMinutes: null, instructions: null, source: 'egen',
+  id, name, tags, sections: [], cookTimeMinutes: null, instructions: null, source: 'egen',
   ingredients: ingredients.map(n => ({ name: n, amount: null, unit: null })),
 });
 const mp = (date: string, recipeId: string) => ({ id: date, date, recipeId });

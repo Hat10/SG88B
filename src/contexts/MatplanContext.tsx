@@ -14,6 +14,10 @@ import { buildBatchWrites, newBatchId, planUndo, restorePatch, type BasisPlan } 
 const isMissingBasisColumn = (error: { code?: string; message: string } | null) =>
   !!error && (error.code === 'PGRST204' || error.code === '42703') && /basis_/.test(error.message);
 
+// Samme mønster for recipes.sections (scripts/2026-12-12_recipe_sections.sql).
+const isMissingSectionsColumn = (error: { code?: string; message: string } | null) =>
+  !!error && (error.code === 'PGRST204' || error.code === '42703') && /sections/.test(error.message);
+
 // Faste enhetsvalg — delt mellom oppskrift-editoren (Ingredient.unit) og
 // «Legg til kjøpsfrekvens» i StapleManager (StapleItem.unit), én kilde til
 // sannhet i stedet for to separate lister som kan gli fra hverandre.
@@ -36,14 +40,37 @@ export interface Ingredient {
   // fra før dette feltet fantes. Se groupByNameUnit i HandlelisteCard.tsx for
   // hvorfor et intervall aldri summeres numerisk med andre rader.
   amountRange?: string | null;
+  // Hvilken RecipeSection ingrediensen hører til. Ikke satt (eller peker på
+  // en seksjon som ikke finnes) ⇒ hoveddelen uten overskrift.
+  sectionId?: string;
 }
 
 export type RecipeSource = 'egen' | 'spoonacular';
+
+/**
+ * Del av en oppskrift med egen overskrift, ingrediensliste og fremgangsmåte
+ * (f.eks. «Ostesaus» og «Bolognese» i lasagne). Lagret som en ordnet JSON-
+ * array i recipes.sections (scripts/2026-12-12_recipe_sections.sql).
+ *
+ * Ingrediensene ligger fortsatt i den ene flate recipes.ingredients-arrayen
+ * (handlelisten, søk osv. bryr seg ikke om seksjoner) og peker hit via
+ * Ingredient.sectionId. Ingredienser uten (gyldig) sectionId, sammen med
+ * recipes.instructions, er «hoveddelen» uten overskrift — som alltid vises
+ * først. En oppskrift uten seksjoner er bare en hoveddel, akkurat som før.
+ * Se lib/recipeSections.ts for gruppering.
+ */
+export interface RecipeSection {
+  id: string;
+  title: string;
+  instructions: string | null;
+}
 
 export interface Recipe {
   id: string;
   name: string;
   ingredients: Ingredient[];
+  /** Tom ⇒ ingen seksjoner (vanlig oppskrift). */
+  sections: RecipeSection[];
   cookTimeMinutes: number | null;
   instructions: string | null;
   tags: string[];
@@ -115,8 +142,9 @@ interface MatplanCtx {
   stapleItems: StapleItem[];
   groceryItems: GroceryItem[];
   loading: boolean;
-  addRecipe: (r: Omit<Recipe, 'id'>) => Promise<void>;
-  updateRecipe: (id: string, patch: Partial<Omit<Recipe, 'id'>>) => Promise<void>;
+  /** false ⇒ lagringen feilet (feilmeldingen er allerede vist). */
+  addRecipe: (r: Omit<Recipe, 'id'>) => Promise<boolean>;
+  updateRecipe: (id: string, patch: Partial<Omit<Recipe, 'id'>>) => Promise<boolean>;
   removeRecipe: (id: string) => Promise<void>;
   restoreRecipe: (r: Recipe) => Promise<void>;
   setMealPlan: (date: string, recipeId: string) => Promise<void>;
@@ -154,7 +182,7 @@ const noop = async () => {};
 
 const MatplanContext = createContext<MatplanCtx>({
   recipes: [], mealPlan: [], stapleItems: [], groceryItems: [], loading: true,
-  addRecipe: noop, updateRecipe: noop, removeRecipe: noop, restoreRecipe: noop,
+  addRecipe: async () => false, updateRecipe: async () => false, removeRecipe: noop, restoreRecipe: noop,
   setMealPlan: noop, clearMealPlan: noop, addMealDays: async () => ({ ok: false, reason: 'error' }), addMealEntries: async () => ({ ok: false, reason: 'error' }),
   addStaple: noop, updateStaple: noop, removeStaple: noop, restoreStaple: noop,
   syncGroceryList: noop, addMealToGroceryListNow: noop, addStapleToGroceryListNow: async () => false, addBasisBatch: async () => null, undoBasisBatch: async () => null, addGroceryItem: noop, setGroceryAmount: noop, setGroceryCategory: noop,
@@ -165,6 +193,8 @@ const recipeFromRow = (r: Record<string, unknown>): Recipe => ({
   id: r.id as string,
   name: r.name as string,
   ingredients: Array.isArray(r.ingredients) ? (r.ingredients as Ingredient[]) : [],
+  // Mangler kolonnen (migreringen ikke kjørt) ⇒ undefined ⇒ ingen seksjoner.
+  sections: Array.isArray(r.sections) ? (r.sections as RecipeSection[]) : [],
   cookTimeMinutes: (r.cook_time_minutes as number | null) ?? null,
   instructions: (r.instructions as string | null) ?? null,
   tags: Array.isArray(r.tags) ? (r.tags as string[]) : [],
@@ -358,24 +388,41 @@ export function MatplanProvider({ children }: { children: React.ReactNode }) {
 
   // ── Oppskrifter ────────────────────────────────────────────────────────────
 
+  // recipes.sections sendes bare med når den faktisk brukes (eller skal
+  // tømmes), så vanlige oppskrifter kan lagres som før selv om
+  // scripts/2026-12-12_recipe_sections.sql ikke er kjørt ennå.
+  const reportRecipeError = (action: string, error: { code?: string; message: string } | null): boolean => {
+    if (isMissingSectionsColumn(error)) {
+      notify(`${action} feilet: seksjoner krever at scripts/2026-12-12_recipe_sections.sql er kjørt i Supabase`);
+      return true;
+    }
+    return reportDbError(action, error);
+  };
+
   const addRecipe = async (r: Omit<Recipe, 'id'>) => {
-    await supabase.from('recipes').insert({
+    const { error } = await supabase.from('recipes').insert({
       name: r.name, ingredients: r.ingredients, cook_time_minutes: r.cookTimeMinutes,
       instructions: r.instructions, tags: r.tags, source: r.source,
+      ...(r.sections.length ? { sections: r.sections } : {}),
     });
+    if (reportRecipeError('Lagring av oppskrift', error)) return false;
     await load();
+    return true;
   };
 
   const updateRecipe = async (id: string, patch: Partial<Omit<Recipe, 'id'>>) => {
     const db: Record<string, unknown> = { updated_at: new Date().toISOString() };
     if ('name' in patch)            db.name              = patch.name;
     if ('ingredients' in patch)     db.ingredients        = patch.ingredients;
+    if ('sections' in patch)        db.sections           = patch.sections;
     if ('cookTimeMinutes' in patch) db.cook_time_minutes  = patch.cookTimeMinutes;
     if ('instructions' in patch)    db.instructions       = patch.instructions;
     if ('tags' in patch)            db.tags               = patch.tags;
     if ('source' in patch)          db.source             = patch.source;
-    await supabase.from('recipes').update(db).eq('id', id);
+    const { error } = await supabase.from('recipes').update(db).eq('id', id);
+    if (reportRecipeError('Lagring av oppskrift', error)) return false;
     await load();
+    return true;
   };
 
   const removeRecipe = async (id: string) => {
@@ -387,6 +434,7 @@ export function MatplanProvider({ children }: { children: React.ReactNode }) {
     await supabase.from('recipes').insert({
       id: r.id, name: r.name, ingredients: r.ingredients, cook_time_minutes: r.cookTimeMinutes,
       instructions: r.instructions, tags: r.tags, source: r.source,
+      ...(r.sections.length ? { sections: r.sections } : {}),
     });
     await load();
   };
